@@ -1,0 +1,22 @@
+[package]
+name = "purr-pause"
+version = "0.0.1"
+edition = "2021"
+description = "Lightweight native Linux break reminder with a purring cat"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "purr-pause"
+path = "src/main.rs"
+
+[lib]
+name = "purr_pause"
+path = "src/lib.rs"
+
+[dependencies]
+x11rb = { version = "0.13", features = ["shm", "allow-unsafe-code", "image", "screensaver"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+tempfile = "3"
+wayland-protocols-wlr = { version = "0.3.6", features = ["client"] }
+libc = "0.2"

@@ -144,21 +144,63 @@ impl PcmLoop {
     }
 }
 
-fn pick_playback_device() -> String {
-    if pipewire_socket_present() {
-        for name in ["pipewire", "default"] {
-            if alsa_device_accepts_playback(name) {
-                return String::from(name);
-            }
+fn parse_asound_card_indices(text: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in text.lines() {
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
         }
+        let rest = &line[i..];
+        let rb = rest.as_bytes();
+        let mut end = 0usize;
+        while end < rb.len() && rb[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == 0 {
+            continue;
+        }
+        if end >= rb.len() || rb[end] != b' ' {
+            continue;
+        }
+        let bracket = end + 1;
+        if bracket >= rb.len() || rb[bracket] != b'[' {
+            continue;
+        }
+        let Ok(idx) = rest[..end].parse::<u32>() else {
+            continue;
+        };
+        if seen.insert(idx) {
+            out.push(idx);
+        }
+    }
+    out
+}
+
+fn read_asound_card_indices() -> Vec<u32> {
+    std::fs::read_to_string("/proc/asound/cards")
+        .map(|s| parse_asound_card_indices(&s))
+        .unwrap_or_default()
+}
+
+fn pick_playback_device() -> String {
+    let _silence = alsa_raw::ProbeErrorSilencer::install();
+    if pipewire_socket_present() && alsa_device_accepts_playback("pipewire") {
+        return String::from("pipewire");
     }
     if alsa_device_accepts_playback("default") {
         return String::from("default");
     }
-    for hw in 0..4u32 {
-        let name = format!("hw:{hw},0");
-        if alsa_device_accepts_playback(&name) {
-            return name;
+    for idx in read_asound_card_indices() {
+        let plug = format!("plughw:{idx},0");
+        if alsa_device_accepts_playback(&plug) {
+            return plug;
+        }
+        let hw = format!("hw:{idx},0");
+        if alsa_device_accepts_playback(&hw) {
+            return hw;
         }
     }
     String::new()
@@ -174,14 +216,14 @@ fn pipewire_socket_present() -> bool {
 }
 
 fn alsa_device_accepts_playback(name: &str) -> bool {
-    let Some(handle) = alsa_raw::PcmHandle::open(name) else {
+    let Some(handle) = alsa_raw::PcmHandle::open_nonblock(name) else {
         return false;
     };
     alsa_raw::configure(&handle, 22_050, 1)
 }
 
 fn playback_thread(pcm: PcmLoop, stop: Arc<AtomicBool>) {
-    let Some(handle) = alsa_raw::PcmHandle::open(&pcm.device) else {
+    let Some(handle) = alsa_raw::PcmHandle::open_blocking(&pcm.device) else {
         return;
     };
     if !alsa_raw::configure(&handle, pcm.rate, 1) {
@@ -220,8 +262,19 @@ mod alsa_raw {
     struct SndPcmHwParams(c_void);
 
     const SND_PCM_STREAM_PLAYBACK: i32 = 0;
+    const SND_PCM_NONBLOCK: i32 = 1;
     const SND_PCM_ACCESS_RW_INTERLEAVED: u32 = 3;
     const SND_PCM_FORMAT_S16_LE: i32 = 2;
+
+    type FnErrorHandler = unsafe extern "C" fn(
+        *const libc::c_char,
+        i32,
+        *const libc::c_char,
+        i32,
+        *const libc::c_char,
+    );
+    type FnErrorSetHandler =
+        unsafe extern "C" fn(Option<FnErrorHandler>) -> Option<FnErrorHandler>;
 
     type FnPcmOpen = unsafe extern "C" fn(
         *mut *mut SndPcm,
@@ -263,6 +316,7 @@ mod alsa_raw {
         writei: FnWrite,
         prepare: FnPrepare,
         drop: FnDrop,
+        error_set_handler: Option<FnErrorSetHandler>,
     }
 
     // Loaded once at startup; function pointers are read-only after init.
@@ -326,7 +380,51 @@ mod alsa_raw {
             writei: sym!(FnWrite, "snd_pcm_writei"),
             prepare: sym!(FnPrepare, "snd_pcm_prepare"),
             drop: sym!(FnDrop, "snd_pcm_drop"),
+            error_set_handler: load_sym::<FnErrorSetHandler>(
+                handle,
+                "snd_lib_error_set_handler",
+            ),
         })
+    }
+
+    unsafe extern "C" fn silent_error_handler(
+        _file: *const libc::c_char,
+        _line: i32,
+        _function: *const libc::c_char,
+        _err: i32,
+        _fmt: *const libc::c_char,
+    ) {
+    }
+
+    pub struct ProbeErrorSilencer {
+        prev: Option<FnErrorHandler>,
+    }
+
+    impl ProbeErrorSilencer {
+        pub fn install() -> Self {
+            let Some(als) = library() else {
+                return Self { prev: None };
+            };
+            let Some(set) = als.error_set_handler else {
+                return Self { prev: None };
+            };
+            let prev = unsafe { set(Some(silent_error_handler)) };
+            Self { prev }
+        }
+    }
+
+    impl Drop for ProbeErrorSilencer {
+        fn drop(&mut self) {
+            let Some(als) = library() else {
+                return;
+            };
+            let Some(set) = als.error_set_handler else {
+                return;
+            };
+            unsafe {
+                set(self.prev.take());
+            }
+        }
     }
 
     pub struct PcmHandle {
@@ -334,15 +432,24 @@ mod alsa_raw {
     }
 
     impl PcmHandle {
-        pub fn open(name: &str) -> Option<Self> {
+        fn open(name: &str, mode: i32) -> Option<Self> {
             let als = library()?;
             let cname = CString::new(name).ok()?;
             let mut pcm: *mut SndPcm = std::ptr::null_mut();
-            let rc = unsafe { (als.pcm_open)(&mut pcm, cname.as_ptr(), SND_PCM_STREAM_PLAYBACK, 0) };
+            let rc =
+                unsafe { (als.pcm_open)(&mut pcm, cname.as_ptr(), SND_PCM_STREAM_PLAYBACK, mode) };
             if rc != 0 || pcm.is_null() {
                 return None;
             }
             Some(Self { ptr: pcm })
+        }
+
+        pub fn open_nonblock(name: &str) -> Option<Self> {
+            Self::open(name, SND_PCM_NONBLOCK)
+        }
+
+        pub fn open_blocking(name: &str) -> Option<Self> {
+            Self::open(name, 0)
         }
     }
 
@@ -461,5 +568,26 @@ mod tests {
     fn volume_scales() {
         assert_eq!(scale_sample(1000, 0.5), 500);
         assert_eq!(scale_sample(1000, 0.0), 0);
+    }
+
+    #[test]
+    fn parse_asound_cards_typical() {
+        let text = "\
+ 0 [SB             ]: HDA-Intel - HDA ATI SB
+                      HDA ATI SB at 0xfe024000 irq 16
+ 1 [NVidia         ]: HDA-Intel - HDA NVidia
+                      HDA NVidia at 0xfcffc000 irq 19
+ 2 [headset        ]: USB-Audio - Sennheiser USB headset
+                      Sennheiser Communications Sennheiser USB headset at usb-0000:00:12.0-1, full sp
+";
+        let indices = parse_asound_card_indices(text);
+        assert_eq!(indices, vec![0, 1, 2]);
+        assert!(!indices.contains(&3));
+    }
+
+    #[test]
+    fn parse_asound_cards_empty_and_broken() {
+        assert!(parse_asound_card_indices("").is_empty());
+        assert!(parse_asound_card_indices("not a card file\nirq 16\n").is_empty());
     }
 }

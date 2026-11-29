@@ -1,6 +1,6 @@
 [package]
 name = "purr-pause"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 description = "Lightweight native Linux break reminder with a purring cat"
 license = "MIT OR Apache-2.0"

@@ -1,9 +1,9 @@
 //! purr-pause — lightweight native Linux break reminder.
 
-use purr_pause::{audio, config, control, present, rhythm};
+use purr_pause::{audio, cli, config, control, present, rhythm};
 
 fn main() {
-    let cfg = match config::load() {
+    let cfg = match resolve_config() {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!("{err}");
@@ -25,5 +25,33 @@ fn main() {
     if let Err(err) = present::run(&mut rhythm) {
         eprintln!("present: {err}");
         std::process::exit(1);
+    }
+}
+
+enum ResolveError {
+    Config(config::ConfigError),
+    Cli(cli::CliError),
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ResolveError::Config(e) => write!(f, "{e}"),
+            ResolveError::Cli(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+fn resolve_config() -> Result<config::Config, ResolveError> {
+    match cli::parse_args(std::env::args()).map_err(ResolveError::Cli)? {
+        cli::CliOutcome::Help => {
+            cli::print_help();
+            std::process::exit(0);
+        }
+        cli::CliOutcome::Run(overrides) => {
+            let mut cfg = config::load().map_err(ResolveError::Config)?;
+            cli::apply_overrides(&mut cfg, &overrides);
+            Ok(cfg)
+        }
     }
 }

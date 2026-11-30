@@ -1,49 +1,79 @@
-# purr-pause — контекст проекта
+# purr-pause project context
 
-Единый источник правды для агентов и handoff (см. `.cursor/rules/workflow.mdc`).
+This file is the only project-state record. Agents obey `.cursor/rules/workflow.mdc`.
 
-## Назначение
+## Purpose
 
-Лёгкое нативное напоминание о перерыве для GNU/Linux: без Qt, GTK и Electron. Спека — `docs/SPEC-mvp-v0.0.1.md`. Версия пакета: `Cargo.toml` (`0.0.2`).
+purr-pause is a small native break reminder for GNU/Linux.
+The program does not use Qt, GTK, or Electron.
+The specification is `docs/SPEC-mvp-v0.0.1.md`.
+The package version in `Cargo.toml` is 0.0.2.
 
-## Презентер и платформа
+## Presenter
 
-- **X11:** основной путь отрисовки (`src/present/x11.rs`): pixmap, PutImage, учёт глубины и stride, полноэкранная фаза с захватом клавиатуры.
-- **Wayland:** заготовки в зависимостях; MVP ориентирован на X11 там, где он доступен.
-- Рисование кота и подписей — программный blit в буфер, `src/present/`.
+The X11 presenter in `src/present/x11.rs` is the primary draw path.
+The presenter uses a pixmap and PutImage.
+The presenter honors pixmap depth and stride.
+The full-screen phase grabs the keyboard.
+Wayland support is only a stub in the dependencies.
+The MVP uses X11 when X11 is available.
+The program draws the cat and the captions by a blit into a buffer.
+The draw code is in `src/present/`.
 
-## Конфиг и RDF
+## Configuration
 
-- Конфиг EDN-LD: `~/.config/purr-pause/config.edn`, обязательный `:context`, префикс `urn:purr-pause:config:`.
-- У каждой настройки в тестовом/дефолтном контексте есть русские `rdfs:comment` (`src/config.rs`, тест `described_context_loads`).
+The configuration file is `~/.config/purr-pause/config.edn`.
+The file uses EDN-LD.
+The file must contain `:context`.
+The prefix is `urn:purr-pause:config:`.
+Each setting in the test context has a Russian `rdfs:comment`.
+See `src/config.rs` and the test `described_context_loads`.
 
-## CLI
+## Command line
 
-- Флаги CLI (`src/cli.rs`) **перекрывают** значения из файла до старта цикла перерывов; приоритет у аргументов командной строки.
+The CLI flags in `src/cli.rs` override the file values before the break loop starts.
+The command-line arguments have priority.
 
-## Подписи на экране
+## Captions
 
-- Русские подписи фаз перерыва по `RhythmSnapshot` (`src/present/overlay.rs`, шрифт 5×7 в `src/present/font.rs`) — закоммичены и запушены.
+The break captions are Russian.
+The text comes from `RhythmSnapshot`.
+The caption code is in `src/present/overlay.rs`.
+The font is 5 by 7 pixels in `src/present/font.rs`.
+This caption work is committed and pushed.
 
-## Установка (GNU/Linux, без GTK)
+## Installation
 
-- `packaging/install.sh` — пользовательская XDG-установка: бинарник в `~/.local/bin`, `.desktop` в `~/.local/share/applications/`, при наличии — `update-desktop-database`.
-- `packaging/build-deb.sh` — локальный тонкий `.deb` (`dpkg-deb`, не debhelper, не upload в Debian): `/usr/bin/purr-pause`, desktop в `/usr/share/applications/`.
-- `packaging/README.md` — когда какой способ использовать.
+`packaging/install.sh` installs the program for one user.
+The script copies the binary to `~/.local/bin`.
+The script copies the `.desktop` file to `~/.local/share/applications/`.
+The script runs `update-desktop-database` when that command exists.
+`packaging/build-deb.sh` builds a local thin `.deb` with `dpkg-deb`.
+The script does not use debhelper.
+The script does not upload the package to Debian.
+The package installs the binary to `/usr/bin/purr-pause`.
+The package installs the desktop file to `/usr/share/applications/`.
+`packaging/README.md` states when to use each method.
 
-## Кот: анимация и арт
+## Cat
 
-- **Анимированная «ходьба» кота не подключена** в рантайме.
-- Шесть **статичных** прототипов кадров лежат у пользователя в `/tmp/purr-pause-cat-prototypes` (стили: poster, ink, geometric).
-- **Пиксельная пара** (отдельный арт-набор) **не сделана**.
+The program does not play a walk animation.
+Six static prototype frames are in `/tmp/purr-pause-cat-prototypes`.
+The prototype styles are poster, ink, and geometric.
+A separate pixel-art pair does not exist.
+The presenter draws a procedural front-view cat in `src/present/cat.rs`.
 
-## Тесты и сборка
+## Tests
 
-- `cargo test` — юнит-тесты ритма, CLI, конфига, X11 pack/stride, подписей, кота.
-- Релизный бинарник собирается локально; в дереве может быть артефакт `purr-pause-x86_64` (не в git).
+`cargo test` runs the unit tests for rhythm, the CLI, configuration, X11 pack and stride, captions, and the cat.
+You can build a release binary on this machine.
+The tree can contain `purr-pause-x86_64`.
+Do not commit that binary.
 
-## Следующие логичные шаги
+## Next work
 
-- Выбор и интеграция спрайтов/анимации кота из прототипов.
-- Доводка Wayland-презентера при необходимости.
-- Звук (PipeWire/ALSA) по спеке — по мере готовности ядра.
+Select one cat silhouette and draw it in the presenter.
+Connect walk frames only after a later decision.
+Finish the Wayland presenter when the project needs it.
+Add sound through PipeWire or ALSA when the core is ready.
+The specification describes the sound.

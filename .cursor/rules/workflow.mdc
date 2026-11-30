@@ -7,7 +7,7 @@ alwaysApply: true
 
 # Context & Memory Management Rules
 
-1. **Single Source of Truth:** Project state lives in `docs/CONTEXT.md`. Whenever the user starts a task with "continue", "from context", or references previous work, read `.cursor/CONTEXT.md` first before exploring the codebase.
+1. **Single Source of Truth:** Project state lives in `docs/CONTEXT.md`. Whenever the user starts a task with "continue", "from context", or references previous work, read `docs/CONTEXT.md` first before exploring the codebase.
 2. **Token Efficiency:**
    - Never output full file contents in chat when modifying a few lines—apply edits directly to files and provide a concise summary (max 3–5 sentences).
    - Delegate broad codebase searches, test runs, or long log analyses to subagents to keep the main conversation window clean.
@@ -32,3 +32,13 @@ Current status: what works, what is broken or pending verification.
 
 ### Next Step
 Next atomic step and target file(s).
+
+4. **ASD-STE100:** Write `docs/CONTEXT.md` and every handoff block in ASD-STE100 (Simplified Technical English).
+   - Use the active voice.
+   - Put one topic in each sentence.
+   - Use at most 20 words in a procedural sentence.
+   - Use at most 25 words in a descriptive sentence.
+   - Do not use contractions.
+   - Do not use a synonym for a name that this file already defines.
+   - Write a procedure as an imperative.
+5. **Only this procedure:** Obey this file for agent procedure. Do not create a second procedure file. Read `docs/CONTEXT.md` before you change project code.

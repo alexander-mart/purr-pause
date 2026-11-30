@@ -57,11 +57,14 @@ The package installs the desktop file to `/usr/share/applications/`.
 
 ## Cat
 
+The selected silhouette is poster-a.
+The reference file is `/tmp/purr-pause-cat-prototypes/poster-a.png`.
+The reference file stays outside the repository.
+`src/present/cat.rs` draws that side-view pose on a cream panel.
 The program does not play a walk animation.
 Six static prototype frames are in `/tmp/purr-pause-cat-prototypes`.
 The prototype styles are poster, ink, and geometric.
 A separate pixel-art pair does not exist.
-The presenter draws a procedural front-view cat in `src/present/cat.rs`.
 
 ## Tests
 
@@ -72,8 +75,7 @@ Do not commit that binary.
 
 ## Next work
 
-Select one cat silhouette and draw it in the presenter.
-Connect walk frames only after a later decision.
+Add a walk cycle only after a later decision.
 Finish the Wayland presenter when the project needs it.
 Add sound through PipeWire or ALSA when the core is ready.
 The specification describes the sound.

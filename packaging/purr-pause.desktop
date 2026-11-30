@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=purr-pause
+Comment=Напоминание о перерыве с котом
+Exec=purr-pause
+Type=Application
+Terminal=false
+Categories=Utility;

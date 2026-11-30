@@ -560,17 +560,59 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    const DESCRIBED_CONTEXT: &str = r#"
+{:context {nil :pp
+           :pp "urn:purr-pause:config:"
+           :xsd "http://www.w3.org/2001/XMLSchema#"
+           :rdfs "http://www.w3.org/2000/01/rdf-schema#"
+           :small-every {:id :pp:small-every
+                         :type :xsd:integer
+                         :rdfs:comment "Секунд работы до малого перерыва."}
+           :small-for {:id :pp:small-for
+                       :type :xsd:integer
+                       :rdfs:comment "Длительность малого перерыва в секундах."}
+           :big-after {:id :pp:big-after
+                       :type :xsd:integer
+                       :rdfs:comment "Число малых перерывов до большого."}
+           :big-for {:id :pp:big-for
+                     :type :xsd:integer
+                     :rdfs:comment "Длительность большого перерыва в секундах."}
+           :max-ignore {:id :pp:max-ignore
+                        :type :xsd:integer
+                        :rdfs:comment "Секунд игнорирования фазы 1 до перехода на полный экран."}
+           :purr-enabled {:id :pp:purr-enabled
+                          :type :xsd:boolean
+                          :rdfs:comment "Включить мурчание во второй фазе перерыва."}
+           :purr-volume {:id :pp:purr-volume
+                         :type :xsd:decimal
+                         :rdfs:comment "Громкость мурчания от 0.0 до 1.0."}}"#;
+
     const SAMPLE: &str = r#"
 {:context {nil :pp
            :pp "urn:purr-pause:config:"
            :xsd "http://www.w3.org/2001/XMLSchema#"
-           :small-every :pp:small-every
-           :small-for :pp:small-for
-           :big-after :pp:big-after
-           :big-for :pp:big-for
-           :max-ignore :pp:max-ignore
-           :purr-enabled :pp:purr-enabled
-           :purr-volume :pp:purr-volume}
+           :rdfs "http://www.w3.org/2000/01/rdf-schema#"
+           :small-every {:id :pp:small-every
+                         :type :xsd:integer
+                         :rdfs:comment "Секунд работы до малого перерыва."}
+           :small-for {:id :pp:small-for
+                       :type :xsd:integer
+                       :rdfs:comment "Длительность малого перерыва в секундах."}
+           :big-after {:id :pp:big-after
+                       :type :xsd:integer
+                       :rdfs:comment "Число малых перерывов до большого."}
+           :big-for {:id :pp:big-for
+                     :type :xsd:integer
+                     :rdfs:comment "Длительность большого перерыва в секундах."}
+           :max-ignore {:id :pp:max-ignore
+                        :type :xsd:integer
+                        :rdfs:comment "Секунд игнорирования фазы 1 до перехода на полный экран."}
+           :purr-enabled {:id :pp:purr-enabled
+                          :type :xsd:boolean
+                          :rdfs:comment "Включить мурчание во второй фазе перерыва."}
+           :purr-volume {:id :pp:purr-volume
+                         :type :xsd:decimal
+                         :rdfs:comment "Громкость мурчания от 0.0 до 1.0."}}
  :small-every 1200
  :small-for 20
  :big-after 3
@@ -582,6 +624,26 @@ mod tests {
 
     fn path() -> &'static Path {
         Path::new("/tmp/purr-pause-test-config.edn")
+    }
+
+    #[test]
+    fn described_context_loads() {
+        let edn = format!(
+            "{DESCRIBED_CONTEXT}
+ :small-every 1
+ :small-for 20
+ :big-after 3
+ :big-for 60
+ :max-ignore 300
+ :purr-enabled true
+ :purr-volume 0.4}}"
+        );
+        let cfg = parse_config_file(path(), &edn).expect("described context");
+        assert_eq!(cfg.small_every, 1);
+        assert_eq!(cfg, Config {
+            small_every: 1,
+            ..Config::default()
+        });
     }
 
     #[test]

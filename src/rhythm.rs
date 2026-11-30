@@ -44,11 +44,23 @@ pub enum BreakPresentation {
     Phase2,
 }
 
+/// Why phase 2 replaced the small window (see [`Rhythm::tick`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase2Entry {
+    IdleDuringPhase1,
+    IgnoredUntilMaxIgnore,
+}
+
 /// Observable rhythm outputs for present / audio / control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RhythmSnapshot {
     pub presentation: BreakPresentation,
     pub break_kind: Option<BreakKind>,
+    pub break_elapsed_secs: u64,
+    pub break_total_secs: u64,
+    pub small_every_secs: u64,
+    pub max_ignore_secs: u64,
+    pub phase2_entry: Option<Phase2Entry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +71,7 @@ enum Mode {
         phase: BreakPresentation,
         started_at: u64,
         ignore_while_active: u64,
+        phase2_entry: Option<Phase2Entry>,
     },
 }
 
@@ -100,15 +113,41 @@ impl Rhythm {
     }
 
     pub fn snapshot(&self) -> RhythmSnapshot {
+        let small_every_secs = self.params.small_every;
+        let max_ignore_secs = self.params.max_ignore;
         match self.mode {
             Mode::Working { .. } => RhythmSnapshot {
                 presentation: BreakPresentation::None,
                 break_kind: None,
+                break_elapsed_secs: 0,
+                break_total_secs: 0,
+                small_every_secs,
+                max_ignore_secs,
+                phase2_entry: None,
             },
-            Mode::Break { kind, phase, .. } => RhythmSnapshot {
-                presentation: phase,
-                break_kind: Some(kind),
-            },
+            Mode::Break {
+                kind,
+                phase,
+                started_at,
+                phase2_entry,
+                ..
+            } => {
+                let break_total_secs = self.break_duration(kind);
+                let break_elapsed_secs = self.last_tick.saturating_sub(started_at);
+                RhythmSnapshot {
+                    presentation: phase,
+                    break_kind: Some(kind),
+                    break_elapsed_secs,
+                    break_total_secs,
+                    small_every_secs,
+                    max_ignore_secs,
+                    phase2_entry: if phase == BreakPresentation::Phase2 {
+                        phase2_entry
+                    } else {
+                        None
+                    },
+                }
+            }
         }
     }
 
@@ -144,6 +183,7 @@ impl Rhythm {
     pub fn postpone_break(&mut self, now: u64) {
         if let Mode::Break {
             phase: BreakPresentation::Phase1,
+            phase2_entry: None,
             ..
         } = self.mode
         {
@@ -194,6 +234,7 @@ impl Rhythm {
                 ref mut phase,
                 started_at,
                 ref mut ignore_while_active,
+                ref mut phase2_entry,
             } => {
                 let duration = match kind {
                     BreakKind::Small => self.params.small_for,
@@ -208,12 +249,14 @@ impl Rhythm {
                 if *phase == BreakPresentation::Phase1 {
                     if idle > 0 {
                         *phase = BreakPresentation::Phase2;
+                        *phase2_entry = Some(Phase2Entry::IdleDuringPhase1);
                         *ignore_while_active = 0;
                     } else {
                         *ignore_while_active =
                             ignore_while_active.saturating_add(delta);
                         if *ignore_while_active >= self.params.max_ignore {
                             *phase = BreakPresentation::Phase2;
+                            *phase2_entry = Some(Phase2Entry::IgnoredUntilMaxIgnore);
                         }
                     }
                 }
@@ -226,12 +269,14 @@ impl Rhythm {
         if let Mode::Break {
             phase,
             ignore_while_active,
+            phase2_entry,
             ..
         } = &mut self.mode
         {
             if *phase == BreakPresentation::Phase2 {
                 *phase = BreakPresentation::Phase1;
                 *ignore_while_active = 0;
+                *phase2_entry = None;
             }
         }
     }
@@ -258,6 +303,7 @@ impl Rhythm {
             phase: BreakPresentation::Phase1,
             started_at: now,
             ignore_while_active: 0,
+            phase2_entry: None,
         };
     }
 
@@ -300,6 +346,36 @@ mod tests {
         }
     }
 
+    fn snap_idle() -> RhythmSnapshot {
+        let p = test_params();
+        RhythmSnapshot {
+            presentation: BreakPresentation::None,
+            break_kind: None,
+            break_elapsed_secs: 0,
+            break_total_secs: 0,
+            small_every_secs: p.small_every,
+            max_ignore_secs: p.max_ignore,
+            phase2_entry: None,
+        }
+    }
+
+    fn snap_break(phase: BreakPresentation, kind: BreakKind, elapsed: u64) -> RhythmSnapshot {
+        let p = test_params();
+        let total = match kind {
+            BreakKind::Small => p.small_for,
+            BreakKind::Big => p.big_for,
+        };
+        RhythmSnapshot {
+            presentation: phase,
+            break_kind: Some(kind),
+            break_elapsed_secs: elapsed,
+            break_total_secs: total,
+            small_every_secs: p.small_every,
+            max_ignore_secs: p.max_ignore,
+            phase2_entry: None,
+        }
+    }
+
     fn advance_work(mut r: Rhythm, secs: u64) -> Rhythm {
         for t in 1..=secs {
             r.record_activity(t);
@@ -327,10 +403,7 @@ mod tests {
         r = advance_work(r, 100);
         assert_eq!(
             r.snapshot(),
-            RhythmSnapshot {
-                presentation: BreakPresentation::Phase1,
-                break_kind: Some(BreakKind::Small),
-            }
+            snap_break(BreakPresentation::Phase1, BreakKind::Small, 0)
         );
     }
 
@@ -343,13 +416,7 @@ mod tests {
         for t in 101..=110 {
             r.tick(t);
         }
-        assert_eq!(
-            r.snapshot(),
-            RhythmSnapshot {
-                presentation: BreakPresentation::None,
-                break_kind: None,
-            }
-        );
+        assert_eq!(r.snapshot(), snap_idle());
         assert_eq!(r.small_breaks_since_big, 1);
     }
 
@@ -450,13 +517,7 @@ mod tests {
         }
         r.tick(150);
         assert_eq!(r.small_breaks_since_big, 0);
-        assert_eq!(
-            r.snapshot(),
-            RhythmSnapshot {
-                presentation: BreakPresentation::None,
-                break_kind: None,
-            }
-        );
+        assert_eq!(r.snapshot(), snap_idle());
         match r.mode {
             Mode::Working { work_elapsed } => assert_eq!(work_elapsed, 0),
             _ => panic!("expected working"),
@@ -573,5 +634,53 @@ mod tests {
         let r = Rhythm::from_config(&cfg);
         assert_eq!(r.params().small_every, 60);
         assert_eq!(r.params().big_after, 2);
+    }
+
+    #[test]
+    fn snapshot_counts_break_elapsed() {
+        let mut r = Rhythm::new(test_params());
+        r.record_activity(0);
+        r.tick(0);
+        r = advance_work(r, 100);
+        for t in 101..=104 {
+            r.tick(t);
+        }
+        let s = r.snapshot();
+        assert_eq!(s.break_elapsed_secs, 4);
+        assert_eq!(s.break_total_secs, 10);
+        assert_eq!(s.small_every_secs, 100);
+    }
+
+    #[test]
+    fn snapshot_records_phase2_idle_entry() {
+        let mut r = Rhythm::new(test_params());
+        r.record_activity(0);
+        r.tick(0);
+        r = advance_work(r, 100);
+        r.tick(101);
+        let s = r.snapshot();
+        assert_eq!(s.presentation, BreakPresentation::Phase2);
+        assert_eq!(s.phase2_entry, Some(Phase2Entry::IdleDuringPhase1));
+        assert_eq!(s.break_elapsed_secs, 1);
+    }
+
+    #[test]
+    fn snapshot_records_phase2_ignore_entry() {
+        let mut r = Rhythm::new(RhythmParams {
+            small_every: 100,
+            small_for: 80,
+            big_after: 3,
+            big_for: 30,
+            max_ignore: 50,
+        });
+        r.record_activity(0);
+        r.tick(0);
+        r = advance_work(r, 100);
+        for t in 101..=150 {
+            r.record_activity(t);
+            r.tick(t);
+        }
+        let s = r.snapshot();
+        assert_eq!(s.phase2_entry, Some(Phase2Entry::IgnoredUntilMaxIgnore));
     }
 }

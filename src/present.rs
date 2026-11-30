@@ -1,6 +1,8 @@
 //! X11 / Wayland presentation and cat rendering.
 
 mod cat;
+mod font;
+mod overlay;
 mod wayland;
 mod x11;
 
@@ -63,11 +65,13 @@ pub fn run(rhythm: &mut Rhythm) -> Result<(), Box<dyn Error>> {
                 backend_sync(&mut backend, snap.presentation, &[])?;
             }
             BreakPresentation::Phase1 => {
-                let pixels = small.render(frame);
+                let mut pixels = small.render(frame);
+                overlay::draw_break_captions(&mut pixels, PHASE1_PX, PHASE1_PX, &snap);
                 backend_sync(&mut backend, snap.presentation, &pixels)?;
             }
             BreakPresentation::Phase2 => {
-                let pixels = full.render(frame);
+                let mut pixels = full.render(frame);
+                overlay::draw_break_captions(&mut pixels, full_w, full_h, &snap);
                 backend_sync(&mut backend, snap.presentation, &pixels)?;
             }
         }

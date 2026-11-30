@@ -1,0 +1,34 @@
+---
+attachmentType: always
+globs: 
+description: Context engineering,external project memory,and compressed task handoff protocol
+alwaysApply: true
+---
+
+# Context & Memory Management Rules
+
+1. **Single Source of Truth:** Project state lives in `docs/CONTEXT.md`. Whenever the user starts a task with "continue", "from context", or references previous work, read `.cursor/CONTEXT.md` first before exploring the codebase.
+2. **Token Efficiency:**
+   - Never output full file contents in chat when modifying a few lines—apply edits directly to files and provide a concise summary (max 3–5 sentences).
+   - Delegate broad codebase searches, test runs, or long log analyses to subagents to keep the main conversation window clean.
+3. **Task Handoff Protocol:**
+   - Upon completing a task or receiving the `/handoff` command, update `docs/CONTEXT.md` with the latest state.
+   - End your response with a compact handoff block strictly in the following XML format (no conversational filler):
+
+---
+## Handoff
+
+### Goal
+Goal of the completed step (1 line).
+
+### Modified Files
+- `path/to/file`: summary of changes (1 line)
+
+### Decisions
+Final architectural decisions and constraints (omit rejected attempts).
+
+### Current State
+Current status: what works, what is broken or pending verification.
+
+### Next Step
+Next atomic step and target file(s).

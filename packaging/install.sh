@@ -14,16 +14,54 @@ if [[ ! -f "$binary" ]]; then
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "${script_dir}/.." && pwd)"
+version="$(grep -E '^version\s*=' "${root}/Cargo.toml" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+
+bin_dest="${HOME}/.local/bin/purr-pause"
+icon_dir="${HOME}/.local/share/icons/hicolor/256x256/apps"
+icon_dest="${icon_dir}/purr-pause.png"
+desk_dest="${HOME}/.local/share/applications/purr-pause.desktop"
 
 mkdir -p "${HOME}/.local/bin"
 mkdir -p "${HOME}/.local/share/applications"
+mkdir -p "${icon_dir}"
+mkdir -p "${HOME}/.local/share/icons/hicolor/48x48/apps"
 
-install -m 755 "$binary" "${HOME}/.local/bin/purr-pause"
-install -m 644 "${script_dir}/purr-pause.desktop" \
-  "${HOME}/.local/share/applications/purr-pause.desktop"
+install -m 755 "$binary" "${bin_dest}"
+install -m 644 "${script_dir}/purr-pause.png" "${icon_dest}"
+install -m 644 "${script_dir}/purr-pause-48.png" \
+  "${HOME}/.local/share/icons/hicolor/48x48/apps/purr-pause.png"
+sed -e "s|@VERSION@|${version}|" \
+  -e "s|@EXEC@|${bin_dest}|" \
+  "${script_dir}/purr-pause.desktop" > "${desk_dest}"
+chmod 644 "${desk_dest}"
+
+plank_root="${HOME}/.config/plank"
+if [[ -d "${plank_root}" ]]; then
+  while IFS= read -r -d '' item; do
+    base="$(basename "${item}")"
+    if [[ "${base}" != *purr-pause* ]] && ! grep -q 'purr-pause' "${item}"; then
+      continue
+    fi
+    if grep -q '^Launcher=' "${item}"; then
+      sed -i "s|^Launcher=.*|Launcher=file://${desk_dest}|" "${item}"
+    else
+      printf 'Launcher=file://%s\n' "${desk_dest}" >> "${item}"
+    fi
+    if grep -q '^Icon=' "${item}"; then
+      sed -i 's|^Icon=.*|Icon=purr-pause|' "${item}"
+    else
+      printf 'Icon=purr-pause\n' >> "${item}"
+    fi
+  done < <(find "${plank_root}" -type f -name '*.dockitem' -print0)
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "${HOME}/.local/share/applications" || true
 fi
 
-echo "installed: ${HOME}/.local/bin/purr-pause"
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" || true
+fi
+
+echo "installed: ${bin_dest} (${version})"

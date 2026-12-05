@@ -27,13 +27,23 @@ arch="amd64"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-mkdir -p "${work}/${pkg_name}_${version}_${arch}/DEBIAN"
-mkdir -p "${work}/${pkg_name}_${version}_${arch}/usr/bin"
-mkdir -p "${work}/${pkg_name}_${version}_${arch}/usr/share/applications"
+pkg_root="${work}/${pkg_name}_${version}_${arch}"
+mkdir -p "${pkg_root}/DEBIAN"
+mkdir -p "${pkg_root}/usr/bin"
+mkdir -p "${pkg_root}/usr/share/applications"
+mkdir -p "${pkg_root}/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "${pkg_root}/usr/share/icons/hicolor/48x48/apps"
 
-install -m 755 "$binary" "${work}/${pkg_name}_${version}_${arch}/usr/bin/purr-pause"
-install -m 644 "${script_dir}/purr-pause.desktop" \
-  "${work}/${pkg_name}_${version}_${arch}/usr/share/applications/purr-pause.desktop"
+install -m 755 "$binary" "${pkg_root}/usr/bin/purr-pause"
+install -m 644 "${script_dir}/purr-pause.png" \
+  "${pkg_root}/usr/share/icons/hicolor/256x256/apps/purr-pause.png"
+install -m 644 "${script_dir}/purr-pause-48.png" \
+  "${pkg_root}/usr/share/icons/hicolor/48x48/apps/purr-pause.png"
+sed -e "s|@VERSION@|${version}|" \
+  -e "s|@EXEC@|/usr/bin/purr-pause|" \
+  "${script_dir}/purr-pause.desktop" \
+  > "${pkg_root}/usr/share/applications/purr-pause.desktop"
+chmod 644 "${pkg_root}/usr/share/applications/purr-pause.desktop"
 
 cat > "${work}/${pkg_name}_${version}_${arch}/DEBIAN/control" <<EOF
 Package: ${pkg_name}
@@ -45,5 +55,5 @@ Description: Lightweight native Linux break reminder
 EOF
 
 out="${root}/${pkg_name}_${version}_${arch}.deb"
-dpkg-deb --build --root-owner-group "${work}/${pkg_name}_${version}_${arch}" "$out"
+dpkg-deb --build --root-owner-group "${pkg_root}" "$out"
 echo "built: $out"

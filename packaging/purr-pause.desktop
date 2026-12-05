@@ -1,7 +1,9 @@
 [Desktop Entry]
-Name=purr-pause
+Name=purr-pause @VERSION@
 Comment=Напоминание о перерыве с котом
-Exec=purr-pause
+Exec=@EXEC@
+Icon=purr-pause
 Type=Application
 Terminal=false
 Categories=Utility;
+StartupWMClass=purr-pause

@@ -1,7 +1,9 @@
 # Установка purr-pause в GNU/Linux
 Бинарник не в Debian: ставим локально, без GTK и без root для обычной работы.
 `install.sh` копирует исполняемый файл в `~/.local/bin` и `.desktop` в `~/.local/share/applications/`.
-Так появляется пункт меню и команда `purr-pause` в PATH после `~/.local/bin`.
+Пункт меню получает имя с версией из `Cargo.toml`, значок `purr-pause` из темы hicolor и полный путь к этому бинарнику.
+Скрипт кладёт значки 48 и 256 в `~/.local/share/icons/hicolor` и обновляет кэш значков.
+Если в `~/.config/plank` уже есть лаунчер purr-pause, скрипт ставит ему `Icon=purr-pause` и этот desktop-файл.
 Вызов: `packaging/install.sh ПУТЬ_К_БИНАРНИКУ` (например `target/release/purr-pause`).
 Скрипт обновляет кэш меню через `update-desktop-database`, если утилита есть.
 `build-deb.sh` собирает тонкий локальный `.deb` утилитой `dpkg-deb`, без debhelper.

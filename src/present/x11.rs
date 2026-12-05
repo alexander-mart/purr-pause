@@ -240,6 +240,7 @@ impl X11Presenter {
                 &aux,
             )
             .map_err(conn_err)?;
+        set_wm_identity(&self.conn, win)?;
 
         if mode == DisplayPhase::Full {
             let atom_bytes = self.atoms.wm_state_fullscreen.to_ne_bytes();
@@ -467,6 +468,34 @@ fn watch_root_input(conn: &RustConnection, root: Window) -> bool {
         Ok(cookie) => cookie.check().is_ok(),
         Err(_) => false,
     }
+}
+
+fn set_wm_identity(conn: &RustConnection, win: Window) -> Result<(), PresentError> {
+    let title = b"purr-pause\0";
+    let class = b"purr-pause\0purr-pause\0";
+    xproto::change_property(
+        conn,
+        xproto::PropMode::REPLACE,
+        win,
+        AtomEnum::WM_NAME,
+        AtomEnum::STRING,
+        8,
+        title.len() as u32,
+        title,
+    )
+    .map_err(conn_err)?;
+    xproto::change_property(
+        conn,
+        xproto::PropMode::REPLACE,
+        win,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        8,
+        class.len() as u32,
+        class,
+    )
+    .map_err(conn_err)?;
+    Ok(())
 }
 
 fn intern_atom(conn: &RustConnection, name: &[u8]) -> Result<Atom, ConnectError> {

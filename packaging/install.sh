@@ -37,12 +37,14 @@ sed -e "s|@VERSION@|${version}|" \
 chmod 644 "${desk_dest}"
 
 plank_root="${HOME}/.config/plank"
+plank_found=0
 if [[ -d "${plank_root}" ]]; then
   while IFS= read -r -d '' item; do
     base="$(basename "${item}")"
     if [[ "${base}" != *purr-pause* ]] && ! grep -q 'purr-pause' "${item}"; then
       continue
     fi
+    plank_found=1
     if grep -q '^Launcher=' "${item}"; then
       sed -i "s|^Launcher=.*|Launcher=file://${desk_dest}|" "${item}"
     else
@@ -54,6 +56,13 @@ if [[ -d "${plank_root}" ]]; then
       printf 'Icon=purr-pause\n' >> "${item}"
     fi
   done < <(find "${plank_root}" -type f -name '*.dockitem' -print0)
+  launchers="${plank_root}/dock1/launchers"
+  if [[ "${plank_found}" -eq 0 && -d "${launchers}" ]]; then
+    cat > "${launchers}/purr-pause.dockitem" <<EOF
+[PlankDockItemPreferences]
+Launcher=file://${desk_dest}
+EOF
+  fi
 fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then

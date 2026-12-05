@@ -2,9 +2,22 @@
 //! The mask is a packed silhouette of the external poster-a reference.
 
 const GROUND: u32 = 0xFF_1E_1E_28;
-const PANEL: u32 = 0xFF_F6_F1_E4;
 const CAT: u32 = 0xFF_00_00_00;
 const EYE: u32 = 0xFF_F5_C5_18;
+const CLEAR: u32 = 0x00_00_00_00;
+
+/// Frames of the click hop. The cat stays in the current phase.
+pub const REACTION_FRAMES: u32 = 14;
+
+/// Walk segments: frame count, then pixels per frame. Positive moves right.
+pub const WALK_SPEEDS: &[(u32, f32)] = &[
+    (90, 1.5),
+    (45, 0.35),
+    (30, 0.0),
+    (75, 2.6),
+    (60, -1.7),
+    (40, -0.45),
+];
 
 const MASK_W: u32 = 160;
 const MASK_H: u32 = 90;
@@ -127,52 +140,172 @@ const MASK: [u8; 1800] = [
 pub struct CatRenderer {
     width: u32,
     height: u32,
+    ground: u32,
+}
+
+/// Where the sprite sits for this frame. Coordinates are buffer pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Placement {
+    pub center_x: f64,
+    pub center_y: f64,
+    pub reaction: u32,
+}
+
+/// Screen position of the small window. `x` stays inside the span.
+pub struct Walk {
+    x: f32,
+    segment: usize,
+    left: u32,
+}
+
+impl Walk {
+    pub fn new() -> Self {
+        Self {
+            x: 24.0,
+            segment: 0,
+            left: WALK_SPEEDS[0].0,
+        }
+    }
+
+    pub fn x(&self) -> f32 {
+        self.x
+    }
+
+    /// Advance one frame. `span` is the rightmost legal `x`.
+    pub fn step(&mut self, span: f32) {
+        let span = span.max(0.0);
+        let speed = WALK_SPEEDS[self.segment].1;
+        self.x = (self.x + speed).clamp(0.0, span);
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            self.segment = (self.segment + 1) % WALK_SPEEDS.len();
+            self.left = WALK_SPEEDS[self.segment].0.max(1);
+        }
+    }
 }
 
 impl CatRenderer {
-    pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height }
+    pub fn solid(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            ground: GROUND,
+        }
+    }
+
+    /// Alpha 0 outside the cat. The X11 presenter cuts that ground with XShape.
+    pub fn clear(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            ground: CLEAR,
+        }
+    }
+
+    pub fn centered(&self, reaction: u32) -> Placement {
+        Placement {
+            center_x: self.width as f64 / 2.0,
+            center_y: self.height as f64 * 0.62,
+            reaction,
+        }
+    }
+
+    /// Map walk progress `t` in 0..=1 to a center that keeps the sprite on screen.
+    pub fn bottom_x(&self, t: f64) -> f64 {
+        let sprite = sprite_box(self.width, self.height, 0, 0.0, 0.0);
+        let travel = (self.width as f64 - sprite.w).max(0.0);
+        sprite.w / 2.0 + t.clamp(0.0, 1.0) * travel
+    }
+
+    /// `center_x` is in this buffer. The sprite feet sit near the bottom edge.
+    pub fn along_bottom(&self, center_x: f64, reaction: u32) -> Placement {
+        let sprite = sprite_box(self.width, self.height, reaction, 0.0, 0.0);
+        Placement {
+            center_x,
+            center_y: self.height as f64 - sprite.h / 2.0 - 8.0,
+            reaction,
+        }
     }
 
     #[must_use]
-    pub fn render(&self, frame: u64) -> Vec<u32> {
+    pub fn render(&self, frame: u64, place: Placement) -> Vec<u32> {
         let w = self.width;
         let h = self.height;
-        let mut buf = vec![GROUND; (w * h) as usize];
+        let mut buf = vec![self.ground; (w * h) as usize];
         if w == 0 || h == 0 {
             return buf;
         }
-
-        let scale = w.min(h) as f64 / 240.0;
-        let bob = (frame as f64 * 0.09).sin() * 3.0 * scale;
-        let sprite_w = 156.0 * scale;
-        let sprite_h = sprite_w * (MASK_H as f64 / MASK_W as f64);
-        let pad = 10.0 * scale;
-        let cx = w as f64 / 2.0;
-        let cy = h as f64 * 0.54 + bob;
-        let panel_w = sprite_w + pad * 2.0;
-        let panel_h = sprite_h + pad * 2.0;
-        let panel_x = cx - panel_w / 2.0;
-        let panel_y = cy - panel_h / 2.0;
-
-        fill_rounded_rect(
+        let sprite = sprite_box(w, h, place.reaction, place.center_x, place.center_y);
+        let bob = bob_offset(frame, place.reaction, sprite.w);
+        blit_mask(
             &mut buf,
             w,
             h,
-            panel_x,
-            panel_y,
-            panel_w,
-            panel_h,
-            12.0 * scale,
-            PANEL,
+            sprite.x,
+            sprite.y + bob,
+            sprite.w,
+            sprite.h,
         );
-
-        let sprite_x = panel_x + pad;
-        let sprite_y = panel_y + pad;
-        blit_mask(&mut buf, w, h, sprite_x, sprite_y, sprite_w, sprite_h);
-        paint_eye(&mut buf, w, h, sprite_x, sprite_y, sprite_w, sprite_h);
         buf
     }
+
+    pub fn hit(&self, frame: u64, place: Placement, px: f64, py: f64) -> bool {
+        if self.width == 0 || self.height == 0 {
+            return false;
+        }
+        let sprite = sprite_box(
+            self.width,
+            self.height,
+            place.reaction,
+            place.center_x,
+            place.center_y,
+        );
+        let bob = bob_offset(frame, place.reaction, sprite.w);
+        let x = sprite.x;
+        let y = sprite.y + bob;
+        let col = px.floor();
+        let row = py.floor();
+        let x1 = (x + sprite.w).ceil();
+        let y1 = (y + sprite.h).ceil();
+        if col < x.floor() || row < y.floor() || col >= x1 || row >= y1 {
+            return false;
+        }
+        let u = ((col + 0.5 - x) / sprite.w).clamp(0.0, 0.999);
+        let v = ((row + 0.5 - y) / sprite.h).clamp(0.0, 0.999);
+        mask_bit(
+            (u * MASK_W as f64) as u32,
+            (v * MASK_H as f64) as u32,
+        )
+    }
+}
+
+struct SpriteBox {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn sprite_box(width: u32, height: u32, reaction: u32, center_x: f64, center_y: f64) -> SpriteBox {
+    let scale = width.min(height) as f64 / 240.0;
+    let squash = if reaction > 0 { 0.82 } else { 1.0 };
+    let sprite_w = 156.0 * scale;
+    let sprite_h = sprite_w * (MASK_H as f64 / MASK_W as f64) * squash;
+    let hop = f64::from(reaction) * 1.4 * scale;
+    SpriteBox {
+        x: center_x - sprite_w / 2.0,
+        y: center_y - sprite_h / 2.0 - hop,
+        w: sprite_w,
+        h: sprite_h,
+    }
+}
+
+fn bob_offset(frame: u64, reaction: u32, sprite_w: f64) -> f64 {
+    if reaction > 0 {
+        return 0.0;
+    }
+    let scale = sprite_w / 156.0;
+    (frame as f64 * 0.09).sin() * 3.0 * scale
 }
 
 fn mask_bit(col: u32, row: u32) -> bool {
@@ -193,29 +326,22 @@ fn blit_mask(buf: &mut [u32], w: u32, h: u32, x: f64, y: f64, rw: f64, rh: f64) 
         for col in x0..x1 {
             let u = ((col as f64 + 0.5 - x) / rw).clamp(0.0, 0.999);
             let mx = (u * MASK_W as f64) as u32;
-            if mask_bit(mx, my) {
+            let on_mask = mask_bit(mx, my);
+            let eye = !on_mask && eye_uv(u, v);
+            if on_mask {
                 buf[(row * w + col) as usize] = CAT;
+            } else if eye {
+                buf[(row * w + col) as usize] = EYE;
             }
         }
     }
 }
 
-fn paint_eye(buf: &mut [u32], w: u32, h: u32, x: f64, y: f64, rw: f64, rh: f64) {
-    let x0 = (x + rw * 0.90).floor().max(0.0) as u32;
-    let y0 = (y + rh * 0.25).floor().max(0.0) as u32;
-    let x1 = (x + rw * 0.98).ceil().min(w as f64) as u32;
-    let y1 = (y + rh * 0.29).ceil().min(h as f64) as u32;
-    for row in y0..y1 {
-        for col in x0..x1 {
-            let i = (row * w + col) as usize;
-            if buf[i] == PANEL {
-                buf[i] = EYE;
-            }
-        }
-    }
+fn eye_uv(u: f64, v: f64) -> bool {
+    (0.90..0.98).contains(&u) && (0.25..0.29).contains(&v)
 }
 
-fn fill_rounded_rect(
+pub(crate) fn fill_rounded_rect(
     buf: &mut [u32],
     w: u32,
     h: u32,
@@ -276,20 +402,78 @@ mod tests {
 
     #[test]
     fn frames_differ_from_animation() {
-        let r = CatRenderer::new(120, 120);
-        let a = r.render(0);
-        let b = r.render(10);
+        let r = CatRenderer::solid(120, 120);
+        let place = r.centered(0);
+        let a = r.render(0, place);
+        let b = r.render(10, place);
         assert_ne!(a, b);
     }
 
     #[test]
     fn render_fills_buffer() {
-        let r = CatRenderer::new(80, 80);
-        let buf = r.render(5);
+        let r = CatRenderer::solid(80, 80);
+        let buf = r.render(5, r.centered(0));
         assert_eq!(buf.len(), 80 * 80);
-        assert!(buf.contains(&PANEL));
         assert!(buf.contains(&CAT));
         assert!(buf.contains(&EYE));
         assert!(buf.iter().any(|&p| p == GROUND));
+        assert!(!buf.contains(&CLEAR));
+    }
+
+    #[test]
+    fn clear_ground_has_transparent_pixels() {
+        let r = CatRenderer::clear(80, 80);
+        let buf = r.render(2, r.centered(0));
+        assert!(buf.iter().any(|&p| p == CLEAR));
+        assert!(buf.contains(&CAT));
+        assert!(!buf.iter().any(|&p| p == GROUND));
+    }
+
+    #[test]
+    fn hit_matches_the_mask() {
+        let r = CatRenderer::clear(120, 120);
+        let place = r.centered(0);
+        let buf = r.render(0, place);
+        let mut body = None;
+        let mut empty = None;
+        for (i, px) in buf.iter().enumerate() {
+            let x = (i % 120) as f64;
+            let y = (i / 120) as f64;
+            if *px == CAT && body.is_none() {
+                body = Some((x, y));
+            }
+            if *px == CLEAR && empty.is_none() {
+                empty = Some((x, y));
+            }
+        }
+        let (bx, by) = body.expect("cat pixel");
+        let (ex, ey) = empty.expect("clear pixel");
+        assert!(r.hit(0, place, bx, by));
+        assert!(!r.hit(0, place, ex, ey));
+    }
+
+    #[test]
+    fn walk_stays_inside_the_span() {
+        let mut walk = Walk::new();
+        let start = walk.x();
+        for _ in 0..400 {
+            walk.step(500.0);
+            assert!((0.0..=500.0).contains(&walk.x()));
+        }
+        assert_ne!(walk.x(), start);
+    }
+
+    #[test]
+    fn reaction_lifts_the_sprite() {
+        let r = CatRenderer::clear(160, 160);
+        let still = r.render(0, r.centered(0));
+        let hop = r.render(0, r.centered(REACTION_FRAMES));
+        let top = |buf: &[u32]| {
+            buf.iter()
+                .position(|&p| p == CAT)
+                .map(|i| i / 160)
+                .unwrap()
+        };
+        assert!(top(&hop) < top(&still));
     }
 }

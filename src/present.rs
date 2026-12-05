@@ -31,6 +31,8 @@ pub(crate) enum InputKind {
     Keyboard,
     /// Idle seconds reported by the platform. Absence of this event is not idle.
     MeasuredIdle(u64),
+    /// Button press in window coordinates. A cat hit does not dismiss phase 2.
+    Pointer { x: i16, y: i16 },
 }
 
 enum Backend {
@@ -42,44 +44,88 @@ enum Backend {
 pub fn run(rhythm: &mut Rhythm, overrides: &CliOverrides) -> Result<(), Box<dyn Error>> {
     let mut backend = open_backend()?;
     let mut frame: u64 = 0;
-    let small = cat::CatRenderer::new(PHASE1_PX, PHASE1_PX);
+    let small = cat::CatRenderer::clear(PHASE1_PX, PHASE1_PX);
     let (mut full_w, mut full_h) = backend_screen_size(&backend);
     full_w = full_w.max(1);
     full_h = full_h.max(1);
-    let mut full = cat::CatRenderer::new(full_w, full_h);
+    let mut full = cat::CatRenderer::solid(full_w, full_h);
     let mut watch = ConfigWatch::from_disk();
+    let mut walk = cat::Walk::new();
+    let mut reaction: u32 = 0;
+    let mut shown = BreakPresentation::None;
+    let mut shown_frame = 0u64;
+    let mut shown_place = small.centered(0);
 
     loop {
         poll_live_config(&mut watch, rhythm, overrides);
         let now = now_secs();
-        backend_poll(&mut backend, rhythm)?;
+        let (sw, sh) = backend_screen_size(&backend);
+        backend_poll(&mut backend, |kind, at| match kind {
+            InputKind::Pointer { x, y } => {
+                let hit = match shown {
+                    BreakPresentation::Phase1 => {
+                        small.hit(shown_frame, shown_place, f64::from(x), f64::from(y))
+                    }
+                    BreakPresentation::Phase2 => {
+                        full.hit(shown_frame, shown_place, f64::from(x), f64::from(y))
+                    }
+                    BreakPresentation::None => false,
+                };
+                if hit {
+                    reaction = cat::REACTION_FRAMES;
+                    crate::audio::poke();
+                } else {
+                    apply_input(rhythm, InputKind::Activity, at);
+                }
+            }
+            other => apply_input(rhythm, other, at),
+        })?;
         rhythm.tick(now);
         let snap = rhythm.snapshot();
         crate::audio::sync_presentation(snap.presentation);
 
-        let (sw, sh) = backend_screen_size(&backend);
         if sw != full_w || sh != full_h {
             full_w = sw.max(1);
             full_h = sh.max(1);
-            full = cat::CatRenderer::new(full_w, full_h);
+            full = cat::CatRenderer::solid(full_w, full_h);
         }
+        let span = full_w.saturating_sub(PHASE1_PX) as f32;
+        walk.step(span);
+        let origin_x = walk.x().round() as i16;
+        let origin_y = full_h.saturating_sub(PHASE1_PX).min(i16::MAX as u32) as i16;
+        backend_set_small_origin(&mut backend, origin_x, origin_y);
 
         match snap.presentation {
             BreakPresentation::None => {
                 backend_sync(&mut backend, snap.presentation, &[])?;
+                shown_place = small.centered(0);
             }
             BreakPresentation::Phase1 => {
-                let mut pixels = small.render(frame);
+                let place = small.centered(reaction);
+                let mut pixels = small.render(frame, place);
                 overlay::draw_break_captions(&mut pixels, PHASE1_PX, PHASE1_PX, &snap);
                 backend_sync(&mut backend, snap.presentation, &pixels)?;
+                shown_place = place;
             }
             BreakPresentation::Phase2 => {
-                let mut pixels = full.render(frame);
+                let t = if span > 0.0 {
+                    f64::from(walk.x()) / f64::from(span)
+                } else {
+                    0.0
+                };
+                let place = full.along_bottom(full.bottom_x(t), reaction);
+                let mut pixels = full.render(frame, place);
                 overlay::draw_break_captions(&mut pixels, full_w, full_h, &snap);
                 backend_sync(&mut backend, snap.presentation, &pixels)?;
+                shown_place = place;
             }
         }
 
+        shown = snap.presentation;
+        shown_frame = frame;
+        if reaction > 0 {
+            reaction -= 1;
+        }
         frame = frame.wrapping_add(1);
         thread::sleep(Duration::from_millis(FRAME_MS));
     }
@@ -108,12 +154,21 @@ fn backend_screen_size(backend: &Backend) -> (u32, u32) {
     }
 }
 
-fn backend_poll(backend: &mut Backend, rhythm: &mut Rhythm) -> Result<(), Box<dyn Error>> {
+fn backend_poll<F>(backend: &mut Backend, on_event: F) -> Result<(), Box<dyn Error>>
+where
+    F: FnMut(InputKind, u64),
+{
     match backend {
-        Backend::X11(x) => x.poll_events(|kind, at| apply_input(rhythm, kind, at))?,
-        Backend::Wayland(w) => w.poll_events(|kind, at| apply_input(rhythm, kind, at))?,
+        Backend::X11(x) => x.poll_events(on_event)?,
+        Backend::Wayland(w) => w.poll_events(on_event)?,
     }
     Ok(())
+}
+
+fn backend_set_small_origin(backend: &mut Backend, x: i16, y: i16) {
+    if let Backend::X11(presenter) = backend {
+        presenter.set_small_origin(x, y);
+    }
 }
 
 fn backend_sync(
@@ -130,6 +185,7 @@ fn backend_sync(
 fn apply_input(rhythm: &mut Rhythm, kind: InputKind, at: u64) {
     match kind {
         InputKind::Activity => rhythm.record_activity(at),
+        InputKind::Pointer { .. } => rhythm.record_activity(at),
         InputKind::Keyboard => rhythm.record_keyboard(at),
         InputKind::MeasuredIdle(secs) => {
             rhythm.note_measured_idle(secs);
@@ -231,8 +287,10 @@ mod tests {
 
     #[test]
     fn cat_renders_both_sizes() {
-        let a = CatRenderer::new(240, 240).render(0);
-        let b = CatRenderer::new(1920, 1080).render(0);
+        let wide = CatRenderer::solid(240, 240);
+        let full = CatRenderer::solid(1920, 1080);
+        let a = wide.render(0, wide.centered(0));
+        let b = full.render(0, full.centered(0));
         assert_eq!(a.len(), 240 * 240);
         assert_eq!(b.len(), 1920 * 1080);
     }

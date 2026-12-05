@@ -26,6 +26,16 @@ pub(crate) fn sync_presentation(phase: BreakPresentation) {
     }
 }
 
+/// Start the purr again from the first sample. A cat click uses this.
+pub(crate) fn poke() {
+    let Some(lock) = INSTALL.get() else {
+        return;
+    };
+    if let Ok(mut player) = lock.lock() {
+        player.poke();
+    }
+}
+
 /// Volume and enable flag from a reloaded config (same player).
 pub(crate) fn apply_config(cfg: &Config) {
     let Some(lock) = INSTALL.get() else {
@@ -95,6 +105,13 @@ impl PurrPlayer {
             self.start();
         } else if !want && self.active {
             self.stop_playback();
+        }
+    }
+
+    /// Restart the loop when a click asks for a fresh purr.
+    pub(crate) fn poke(&mut self) {
+        if self.enabled {
+            self.start();
         }
     }
 

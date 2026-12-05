@@ -2,7 +2,7 @@
 
 const GLYPH_W: u32 = 5;
 const SCALE: u32 = 2;
-const TEXT_COLOR: u32 = 0xFF_D8_D8_E8;
+pub(crate) const TEXT_COLOR: u32 = 0xFF_D8_D8_E8;
 
 /// One row: five LSBs are ink pixels.
 type Glyphs = [u8; 7];
@@ -95,12 +95,60 @@ pub fn draw_text_color(
     text: &str,
     color: u32,
 ) -> u32 {
+    let (spots, next) = layout_spots(w, h, x, y, text);
+    for spot in spots {
+        if let Some(g) = glyph(spot.ch) {
+            blit_glyph(buf, w, h, spot.x, spot.y, &g, color);
+        }
+    }
+    next
+}
+
+/// Inclusive ink box of the glyphs, plus one pixel of padding on each side.
+/// `None` when the text draws nothing.
+pub fn text_ink_bounds(w: u32, h: u32, x: u32, y: u32, text: &str) -> Option<(u32, u32, u32, u32)> {
+    let (spots, _) = layout_spots(w, h, x, y, text);
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let glyph_px = GLYPH_W * SCALE;
+    let line_h = 7 * SCALE;
+    let mut any = false;
+    for spot in spots {
+        if spot.ch == ' ' {
+            continue;
+        }
+        any = true;
+        min_x = min_x.min(spot.x);
+        min_y = min_y.min(spot.y);
+        max_x = max_x.max(spot.x.saturating_add(glyph_px));
+        max_y = max_y.max(spot.y.saturating_add(line_h));
+    }
+    if !any {
+        return None;
+    }
+    let x0 = min_x.saturating_sub(3);
+    let y0 = min_y.saturating_sub(3);
+    let x1 = max_x.saturating_add(3).min(w);
+    let y1 = max_y.saturating_add(3).min(h);
+    Some((x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)))
+}
+
+struct Spot {
+    x: u32,
+    y: u32,
+    ch: char,
+}
+
+fn layout_spots(w: u32, h: u32, x: u32, y: u32, text: &str) -> (Vec<Spot>, u32) {
     let advance = GLYPH_W * SCALE + SCALE;
     let glyph_px = GLYPH_W * SCALE;
     let line_h = 7 * SCALE;
     if w == 0 || h == 0 || text.is_empty() {
-        return y;
+        return (Vec::new(), y);
     }
+    let mut spots = Vec::new();
     let mut cx = x;
     let mut cy = y;
     let mut used = false;
@@ -121,9 +169,11 @@ pub fn draw_text_color(
                 i += 1;
                 continue;
             }
-            if let Some(g) = glyph(' ') {
-                blit_glyph(buf, w, h, cx, cy, &g, color);
-            }
+            spots.push(Spot {
+                x: cx,
+                y: cy,
+                ch: ' ',
+            });
             cx = cx.saturating_add(advance);
             used = true;
             i += 1;
@@ -150,18 +200,20 @@ pub fn draw_text_color(
                 cy = cy.saturating_add(LINE_STEP);
                 continue;
             }
-            if let Some(g) = glyph(chars[k]) {
-                blit_glyph(buf, w, h, cx, cy, &g, color);
-            }
+            spots.push(Spot {
+                x: cx,
+                y: cy,
+                ch: chars[k],
+            });
             cx = cx.saturating_add(advance);
             used = true;
             k += 1;
         }
     }
     if !used {
-        return y;
+        return (spots, y);
     }
-    cy.saturating_add(LINE_STEP)
+    (spots, cy.saturating_add(LINE_STEP))
 }
 
 fn word_fits(cx: u32, n: usize, w: u32, glyph_px: u32, advance: u32) -> bool {

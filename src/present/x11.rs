@@ -7,9 +7,11 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::CURRENT_TIME;
 use x11rb::errors::{ConnectionError, ReplyOrIdError};
 use x11rb::protocol::screensaver::ConnectionExt as ScreenSaverExt;
+use x11rb::protocol::shape;
 use x11rb::protocol::xproto::{
-    self, Atom, AtomEnum, BackingStore, ChangeWindowAttributesAux, ConnectionExt as _,
-    EventMask, GrabMode, GrabStatus, ImageFormat, InputFocus, Window, WindowClass,
+    self, Atom, AtomEnum, BackingStore, ChangeWindowAttributesAux, ClipOrdering,
+    ConfigureWindowAux, ConnectionExt as _, EventMask, GrabMode, GrabStatus, ImageFormat,
+    InputFocus, Rectangle, Window, WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -38,6 +40,10 @@ pub struct X11Presenter {
     grabbed: bool,
     /// Server pixmap layout. Depth 24 is almost always 32 bits per pixel.
     image: ImageLayout,
+    small_x: i16,
+    small_y: i16,
+    shape_ok: bool,
+    shape_warned: bool,
 }
 
 struct ImageLayout {
@@ -78,6 +84,10 @@ impl X11Presenter {
             watch_root_input(&conn, root)
         };
         let image = image_layout(setup, screen, depth, visual)?;
+        let shape_ok = shape::query_version(&conn)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some();
 
         Ok(Self {
             conn,
@@ -96,7 +106,17 @@ impl X11Presenter {
             warned_no_idle: false,
             grabbed: false,
             image,
+            small_x: screen_w.saturating_sub(PHASE1_SIZE + 24) as i16,
+            small_y: screen_h.saturating_sub(PHASE1_SIZE) as i16,
+            shape_ok,
+            shape_warned: false,
         })
+    }
+
+    /// Next small-window origin. The walk loop calls this every frame.
+    pub fn set_small_origin(&mut self, x: i16, y: i16) {
+        self.small_x = x.max(0);
+        self.small_y = y.max(0);
     }
 
     pub fn screen_size(&self) -> (u32, u32) {
@@ -113,9 +133,14 @@ impl X11Presenter {
             match self.conn.poll_for_event() {
                 Ok(Some(event)) => match event {
                     Event::KeyPress(_) => on_event(InputKind::Keyboard, now),
-                    Event::ButtonPress(_) | Event::MotionNotify(_) => {
-                        on_event(InputKind::Activity, now)
-                    }
+                    Event::ButtonPress(ev) => on_event(
+                        InputKind::Pointer {
+                            x: ev.event_x,
+                            y: ev.event_y,
+                        },
+                        now,
+                    ),
+                    Event::MotionNotify(_) => on_event(InputKind::Activity, now),
                     Event::Expose(_) => {}
                     Event::MapNotify(ev) => {
                         // The WM maps a managed fullscreen window after CreateWindow
@@ -183,6 +208,14 @@ impl X11Presenter {
 
     fn ensure_window(&mut self, mode: DisplayPhase) -> Result<(), PresentError> {
         if self.win.is_some() && self.mode == Some(mode) {
+            if mode == DisplayPhase::Small {
+                if let Some(win) = self.win {
+                    let aux = ConfigureWindowAux::new()
+                        .x(i32::from(self.small_x))
+                        .y(i32::from(self.small_y));
+                    let _ = self.conn.configure_window(win, &aux);
+                }
+            }
             if !self.visible {
                 if let Some(win) = self.win {
                     self.conn.map_window(win).map_err(conn_err)?;
@@ -203,11 +236,7 @@ impl X11Presenter {
 
         let (w, h, x, y, override_redirect) = match mode {
             DisplayPhase::Small => {
-                let margin = 24i16;
-                let x = (self.screen_w as i16)
-                    .saturating_sub(PHASE1_SIZE as i16 + margin)
-                    .max(0);
-                (PHASE1_SIZE, PHASE1_SIZE, x, margin, 1u32)
+                (PHASE1_SIZE, PHASE1_SIZE, self.small_x, self.small_y, 1u32)
             }
             DisplayPhase::Full => (self.screen_w, self.screen_h, 0, 0, 0u32),
         };
@@ -365,8 +394,83 @@ impl X11Presenter {
                 .map_err(|e| PresentError::Message(e.to_string()))?;
             y += strip_h;
         }
+        if mode == DisplayPhase::Small {
+            self.apply_small_shape(win, &pixels[..pixel_count], w, h)?;
+        }
         Ok(())
     }
+
+    fn apply_small_shape(
+        &mut self,
+        win: Window,
+        pixels: &[u32],
+        w: u16,
+        h: u16,
+    ) -> Result<(), PresentError> {
+        if !self.shape_ok {
+            if !self.shape_warned {
+                self.shape_warned = true;
+                eprintln!(
+                    "purr-pause: XShape is missing; the small window stays a rectangle"
+                );
+            }
+            return Ok(());
+        }
+        let rects = opaque_rects(pixels, u32::from(w), u32::from(h));
+        if rects.is_empty() {
+            return Ok(());
+        }
+        const CHUNK: usize = 2000;
+        for (i, chunk) in rects.chunks(CHUNK).enumerate() {
+            let op = if i == 0 {
+                shape::SO::SET
+            } else {
+                shape::SO::UNION
+            };
+            shape::rectangles(
+                &self.conn,
+                op,
+                shape::SK::BOUNDING,
+                ClipOrdering::Y_SORTED,
+                win,
+                0,
+                0,
+                chunk,
+            )
+            .map_err(conn_err)?
+            .check()
+            .map_err(|e| PresentError::Message(e.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
+fn opaque_rects(pixels: &[u32], w: u32, h: u32) -> Vec<Rectangle> {
+    let mut out = Vec::new();
+    if w == 0 || h == 0 || pixels.len() < (w as usize) * (h as usize) {
+        return out;
+    }
+    for y in 0..h {
+        let mut x = 0u32;
+        while x < w {
+            while x < w && pixels[(y * w + x) as usize] >> 24 == 0 {
+                x += 1;
+            }
+            let start = x;
+            while x < w && pixels[(y * w + x) as usize] >> 24 != 0 {
+                x += 1;
+            }
+            if x > start {
+                out.push(Rectangle {
+                    x: start as i16,
+                    y: y as i16,
+                    width: (x - start) as u16,
+                    height: 1,
+                });
+            }
+        }
+    }
+    out
 }
 
 fn image_layout(
@@ -572,6 +676,22 @@ mod tests {
     }
 
     #[test]
+    fn opaque_runs_skip_clear_pixels() {
+        let mut pixels = vec![0u32; 8 * 2];
+        pixels[1] = 0xFF_00_00_00;
+        pixels[2] = 0xFF_00_00_00;
+        pixels[8] = 0xFF_FF_FF_FF;
+        let rects = opaque_rects(&pixels, 8, 2);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].x, 1);
+        assert_eq!(rects[0].width, 2);
+        assert_eq!(rects[0].y, 0);
+        assert_eq!(rects[1].x, 0);
+        assert_eq!(rects[1].y, 1);
+        assert_eq!(rects[1].width, 1);
+    }
+
+    #[test]
     fn depth_24_lsb_packs_bgrx() {
         let packed = pack_pixel(0xFF_E8_A8_5C, &layout_24_lsb());
         assert_eq!(packed, [0x5C, 0xA8, 0xE8, 0xFF]);
@@ -609,6 +729,32 @@ mod tests {
     #[test]
     fn put_image_strip_rows_none_when_stride_too_large() {
         assert!(put_image_strip_rows(300_000, 262_144).is_none());
+    }
+
+    #[test]
+    fn live_x11_shape_accepts_one_rect() {
+        if std::env::var_os("PURR_PAUSE_X11_PROBE").is_none() {
+            return;
+        }
+        let mut presenter = X11Presenter::connect().expect("X11 connect");
+        assert!(presenter.shape_ok, "this display must offer XShape");
+        presenter.set_small_origin(40, 40);
+        presenter
+            .ensure_window(DisplayPhase::Small)
+            .expect("small window");
+        let win = presenter.win.expect("window");
+        let mut pixels = vec![0u32; 240 * 240];
+        pixels[240 * 20 + 20] = 0xFF_00_00_00;
+        presenter
+            .apply_small_shape(win, &pixels, 240, 240)
+            .expect("shape");
+        let reply = shape::query_extents(&presenter.conn, win)
+            .expect("query")
+            .reply()
+            .expect("reply");
+        assert!(reply.bounding_shaped);
+        let _ = presenter.conn.destroy_window(win);
+        let _ = presenter.conn.flush();
     }
 
     #[test]

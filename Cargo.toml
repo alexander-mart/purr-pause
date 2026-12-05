@@ -14,7 +14,7 @@ name = "purr_pause"
 path = "src/lib.rs"
 
 [dependencies]
-x11rb = { version = "0.13", features = ["shm", "allow-unsafe-code", "image", "screensaver"] }
+x11rb = { version = "0.13", features = ["shm", "allow-unsafe-code", "image", "screensaver", "shape"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 tempfile = "3"

@@ -582,7 +582,7 @@ mod tests {
                         :rdfs:comment "Секунд игнорирования фазы 1 до перехода на полный экран."}
            :purr-enabled {:id :pp:purr-enabled
                           :type :xsd:boolean
-                          :rdfs:comment "Включить мурчание во второй фазе перерыва."}
+                          :rdfs:comment "Включить мурчание в фазе 1 и в фазе 2."}
            :purr-volume {:id :pp:purr-volume
                          :type :xsd:decimal
                          :rdfs:comment "Громкость мурчания от 0.0 до 1.0."}}"#;
@@ -609,7 +609,7 @@ mod tests {
                         :rdfs:comment "Секунд игнорирования фазы 1 до перехода на полный экран."}
            :purr-enabled {:id :pp:purr-enabled
                           :type :xsd:boolean
-                          :rdfs:comment "Включить мурчание во второй фазе перерыва."}
+                          :rdfs:comment "Включить мурчание в фазе 1 и в фазе 2."}
            :purr-volume {:id :pp:purr-volume
                          :type :xsd:decimal
                          :rdfs:comment "Громкость мурчания от 0.0 до 1.0."}}

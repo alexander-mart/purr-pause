@@ -1,0 +1,7 @@
+Source: https://commons.wikimedia.org/wiki/File:Purring_cat_bertie.ogg
+Title: Purring Cat - Bertie
+Author: Jim Mowatt
+License: public domain
+The file assets/purr.wav is three copies of that recording.
+A short crossfade joins the copies.
+The result is 16-bit mono PCM at 22050 Hz.

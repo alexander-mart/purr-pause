@@ -26,7 +26,18 @@ pub(crate) fn sync_presentation(phase: BreakPresentation) {
     }
 }
 
-/// Looped purr; silent when disabled, no device, or not phase 2.
+/// Volume and enable flag from a reloaded config (same player).
+pub(crate) fn apply_config(cfg: &Config) {
+    let Some(lock) = INSTALL.get() else {
+        return;
+    };
+    if let Ok(mut player) = lock.lock() {
+        player.apply_config(cfg);
+    }
+}
+
+/// Looped purr for phase 1 and phase 2.
+/// Silent when disabled, when no device is open, or when no break is showing.
 pub struct PurrPlayer {
     enabled: bool,
     pcm: PcmLoop,
@@ -38,22 +49,33 @@ pub struct PurrPlayer {
 impl PurrPlayer {
     pub fn new(cfg: &Config) -> Self {
         let volume = cfg.purr_volume.clamp(0.0, 1.0) as f32;
-        if !cfg.purr_enabled {
-            return Self::silent(volume);
-        }
         let pcm = match PcmLoop::from_embedded(PURR_WAV, volume) {
             Ok(p) => p,
-            Err(_) => return Self::silent(volume),
+            Err(err) => {
+                eprintln!("purr-pause: audio: {err}");
+                return Self::silent(volume);
+            }
         };
         if !pcm.has_output() {
+            eprintln!("purr-pause: audio: no playback device");
             return Self::silent(volume);
         }
         Self {
-            enabled: true,
+            enabled: cfg.purr_enabled,
             pcm,
             active: false,
             stop: None,
             thread: None,
+        }
+    }
+
+    /// Apply a reloaded config. CLI overrides are already on `cfg`.
+    pub(crate) fn apply_config(&mut self, cfg: &Config) {
+        let volume = cfg.purr_volume.clamp(0.0, 1.0) as f32;
+        self.pcm.set_volume(volume);
+        self.enabled = cfg.purr_enabled && self.pcm.has_output();
+        if !self.enabled {
+            self.stop_playback();
         }
     }
 
@@ -68,7 +90,7 @@ impl PurrPlayer {
     }
 
     pub fn sync_phase(&mut self, phase: BreakPresentation) {
-        let want = self.enabled && phase == BreakPresentation::Phase2;
+        let want = wants_purr(self.enabled, phase);
         if want && !self.active {
             self.start();
         } else if !want && self.active {
@@ -111,7 +133,7 @@ struct PcmLoop {
     samples: Arc<Vec<i16>>,
     rate: u32,
     device: String,
-    volume: f32,
+    volume: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl PcmLoop {
@@ -120,7 +142,7 @@ impl PcmLoop {
             samples: Arc::new(Vec::new()),
             rate: 22_050,
             device: String::new(),
-            volume,
+            volume: Arc::new(std::sync::atomic::AtomicU32::new(volume.to_bits())),
         }
     }
 
@@ -131,8 +153,16 @@ impl PcmLoop {
             samples: Arc::new(samples),
             rate,
             device,
-            volume,
+            volume: Arc::new(std::sync::atomic::AtomicU32::new(volume.to_bits())),
         })
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.volume.store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
     }
 
     fn has_output(&self) -> bool {
@@ -224,24 +254,28 @@ fn alsa_device_accepts_playback(name: &str) -> bool {
 
 fn playback_thread(pcm: PcmLoop, stop: Arc<AtomicBool>) {
     let Some(handle) = alsa_raw::PcmHandle::open_blocking(&pcm.device) else {
+        eprintln!("purr-pause: audio: playback open failed");
         return;
     };
     if !alsa_raw::configure(&handle, pcm.rate, 1) {
+        eprintln!("purr-pause: audio: playback configure failed");
         return;
     }
     let period = 512usize;
     let mut pos = 0usize;
     let samples = &pcm.samples;
     if samples.is_empty() {
+        eprintln!("purr-pause: audio: no pcm samples");
         return;
     }
 
     while !stop.load(Ordering::SeqCst) {
+        let volume = pcm.volume();
         let mut buf = vec![0i16; period];
         for sample in &mut buf {
             let raw = samples[pos];
             pos = (pos + 1) % samples.len();
-            *sample = scale_sample(raw, pcm.volume);
+            *sample = scale_sample(raw, volume);
         }
         if !alsa_raw::write_interleaved(&handle, &buf, 1) {
             alsa_raw::prepare(&handle);
@@ -506,6 +540,11 @@ mod alsa_raw {
     }
 }
 
+/// Phase 1 and phase 2 share this loop. No break stays silent.
+fn wants_purr(enabled: bool, phase: BreakPresentation) -> bool {
+    enabled && matches!(phase, BreakPresentation::Phase1 | BreakPresentation::Phase2)
+}
+
 fn scale_sample(s: i16, volume: f32) -> i16 {
     let v = (f32::from(s) * volume).round();
     v.clamp(i16::MIN as f32, i16::MAX as f32) as i16
@@ -561,7 +600,16 @@ mod tests {
     fn embedded_wav_parses() {
         let (s, rate) = parse_wav_pcm16_mono(PURR_WAV).unwrap();
         assert!(rate >= 8_000);
-        assert!(!s.is_empty());
+        assert!(s.len() as u64 >= u64::from(rate) * 15);
+    }
+
+    #[test]
+    fn phase1_and_phase2_use_the_purr() {
+        assert!(wants_purr(true, BreakPresentation::Phase1));
+        assert!(wants_purr(true, BreakPresentation::Phase2));
+        assert!(!wants_purr(true, BreakPresentation::None));
+        assert!(!wants_purr(false, BreakPresentation::Phase1));
+        assert!(!wants_purr(false, BreakPresentation::Phase2));
     }
 
     #[test]

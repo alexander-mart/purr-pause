@@ -8,9 +8,11 @@ mod x11;
 
 use std::error::Error;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::rhythm::{BreakPresentation, Rhythm};
+use crate::cli::CliOverrides;
+use crate::config::{self, Config};
+use crate::rhythm::{BreakPresentation, Rhythm, RhythmParams};
 
 /// Local display mode (maps to rhythm phases).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +39,7 @@ enum Backend {
 }
 
 /// Main loop: tick rhythm, show cat on phase 1 / 2, hide otherwise.
-pub fn run(rhythm: &mut Rhythm) -> Result<(), Box<dyn Error>> {
+pub fn run(rhythm: &mut Rhythm, overrides: &CliOverrides) -> Result<(), Box<dyn Error>> {
     let mut backend = open_backend()?;
     let mut frame: u64 = 0;
     let small = cat::CatRenderer::new(PHASE1_PX, PHASE1_PX);
@@ -45,8 +47,10 @@ pub fn run(rhythm: &mut Rhythm) -> Result<(), Box<dyn Error>> {
     full_w = full_w.max(1);
     full_h = full_h.max(1);
     let mut full = cat::CatRenderer::new(full_w, full_h);
+    let mut watch = ConfigWatch::from_disk();
 
     loop {
+        poll_live_config(&mut watch, rhythm, overrides);
         let now = now_secs();
         backend_poll(&mut backend, rhythm)?;
         rhythm.tick(now);
@@ -136,6 +140,66 @@ fn apply_input(rhythm: &mut Rhythm, kind: InputKind, at: u64) {
     }
 }
 
+struct ConfigWatch {
+    mtime: Option<SystemTime>,
+    last_check: Instant,
+    seen_file: bool,
+    missing_logged: bool,
+}
+
+impl ConfigWatch {
+    fn from_disk() -> Self {
+        let path = config::config_path();
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Self {
+            seen_file: mtime.is_some(),
+            mtime,
+            last_check: Instant::now(),
+            missing_logged: false,
+        }
+    }
+}
+
+/// Reload `config.edn` about once a second. CLI overrides stay stronger.
+fn poll_live_config(watch: &mut ConfigWatch, rhythm: &mut Rhythm, overrides: &CliOverrides) {
+    if watch.last_check.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    watch.last_check = Instant::now();
+    let path = config::config_path();
+    let meta = std::fs::metadata(&path);
+    if meta.is_err() {
+        if watch.seen_file && !watch.missing_logged {
+            eprintln!("purr-pause: config: missing {}", path.display());
+            watch.missing_logged = true;
+        }
+        watch.mtime = None;
+        return;
+    }
+    watch.seen_file = true;
+    watch.missing_logged = false;
+    let mtime = meta.and_then(|m| m.modified()).ok();
+    if mtime == watch.mtime {
+        return;
+    }
+    match config::load_from_path(&path) {
+        Ok(cfg) => {
+            apply_loaded_config(rhythm, overrides, cfg);
+            watch.mtime = mtime;
+        }
+        Err(err) => {
+            eprintln!("purr-pause: config: {err}");
+            watch.mtime = mtime;
+        }
+    }
+}
+
+fn apply_loaded_config(rhythm: &mut Rhythm, overrides: &CliOverrides, mut cfg: Config) {
+    crate::cli::apply_overrides(&mut cfg, overrides);
+    rhythm.apply_params(RhythmParams::from_config(&cfg));
+    crate::audio::apply_config(&cfg);
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -146,6 +210,24 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::cat::CatRenderer;
+
+    #[test]
+    fn reload_keeps_cli_stronger_than_file() {
+        use crate::config::Config;
+        use crate::rhythm::Rhythm;
+
+        let mut rhythm = Rhythm::from_config(&Config::default());
+        let overrides = super::CliOverrides {
+            small_every: Some(42),
+            ..super::CliOverrides::default()
+        };
+        let mut file_cfg = Config::default();
+        file_cfg.small_every = 99;
+        file_cfg.small_for = 15;
+        super::apply_loaded_config(&mut rhythm, &overrides, file_cfg);
+        assert_eq!(rhythm.params().small_every, 42);
+        assert_eq!(rhythm.params().small_for, 15);
+    }
 
     #[test]
     fn cat_renders_both_sizes() {

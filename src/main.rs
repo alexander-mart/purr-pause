@@ -3,8 +3,8 @@
 use purr_pause::{audio, cli, config, control, present, rhythm};
 
 fn main() {
-    let cfg = match resolve_config() {
-        Ok(cfg) => cfg,
+    let (cfg, overrides) = match resolve_config() {
+        Ok(pair) => pair,
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(1);
@@ -22,7 +22,7 @@ fn main() {
     rhythm.record_activity(now);
     rhythm.tick(now);
     audio::install(audio::PurrPlayer::new(&cfg));
-    if let Err(err) = present::run(&mut rhythm) {
+    if let Err(err) = present::run(&mut rhythm, &overrides) {
         eprintln!("present: {err}");
         std::process::exit(1);
     }
@@ -42,7 +42,7 @@ impl std::fmt::Display for ResolveError {
     }
 }
 
-fn resolve_config() -> Result<config::Config, ResolveError> {
+fn resolve_config() -> Result<(config::Config, cli::CliOverrides), ResolveError> {
     match cli::parse_args(std::env::args()).map_err(ResolveError::Cli)? {
         cli::CliOutcome::Help => {
             cli::print_help();
@@ -51,7 +51,7 @@ fn resolve_config() -> Result<config::Config, ResolveError> {
         cli::CliOutcome::Run(overrides) => {
             let mut cfg = config::load().map_err(ResolveError::Config)?;
             cli::apply_overrides(&mut cfg, &overrides);
-            Ok(cfg)
+            Ok((cfg, overrides))
         }
     }
 }

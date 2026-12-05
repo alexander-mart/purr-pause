@@ -112,6 +112,11 @@ impl Rhythm {
         &self.params
     }
 
+    /// Replace timing knobs. The current mode stays in progress.
+    pub fn apply_params(&mut self, params: RhythmParams) {
+        self.params = params;
+    }
+
     pub fn snapshot(&self) -> RhythmSnapshot {
         let small_every_secs = self.params.small_every;
         let max_ignore_secs = self.params.max_ignore;
@@ -619,6 +624,24 @@ mod tests {
             Mode::Working { work_elapsed } => assert_eq!(work_elapsed, 0),
             _ => panic!("expected working"),
         }
+    }
+
+    #[test]
+    fn apply_params_updates_running_rhythm() {
+        let mut rhythm = Rhythm::new(test_params());
+        rhythm.record_activity(0);
+        rhythm.tick(0);
+        rhythm.tick(6);
+        assert_eq!(rhythm.snapshot().presentation, BreakPresentation::None);
+        // Fresh input keeps the idle reset from eating the shorter interval.
+        rhythm.record_activity(6);
+        rhythm.apply_params(RhythmParams {
+            small_every: 5,
+            ..test_params()
+        });
+        rhythm.tick(7);
+        assert_eq!(rhythm.snapshot().presentation, BreakPresentation::Phase1);
+        assert_eq!(rhythm.params().small_every, 5);
     }
 
     #[test]

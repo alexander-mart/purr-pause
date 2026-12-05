@@ -18,8 +18,9 @@ pub fn draw_break_captions(buf: &mut [u32], width: u32, height: u32, snap: &Rhyt
     } else {
         (LINE1_Y * 3, LINE2_Y * 3)
     };
-    font::draw_text(buf, width, height, MARGIN_X, line1_y, &line1);
-    font::draw_text(buf, width, height, MARGIN_X, line2_y, &line2);
+    let next = font::draw_text(buf, width, height, MARGIN_X, line1_y, &line1);
+    let line2_at = next.max(line2_y);
+    font::draw_text(buf, width, height, MARGIN_X, line2_at, &line2);
 }
 
 fn caption_lines(snap: &RhythmSnapshot) -> (String, String) {

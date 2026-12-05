@@ -77,32 +77,138 @@ fn blit_glyph(buf: &mut [u32], w: u32, h: u32, x0: u32, y0: u32, rows: &Glyphs, 
     }
 }
 
-/// Draw UTF-8 text at top-left `(x, y)`; unknown glyphs are skipped.
-pub fn draw_text(buf: &mut [u32], w: u32, h: u32, x: u32, y: u32, text: &str) {
-    draw_text_color(buf, w, h, x, y, text, TEXT_COLOR);
+/// Baseline step when a line wraps. Matches the phase-1 caption gap.
+const LINE_STEP: u32 = 20;
+
+/// Draw UTF-8 text at `(x, y)`. Wrap on spaces so each drawn glyph fits.
+/// Return the baseline where the next block can start.
+pub fn draw_text(buf: &mut [u32], w: u32, h: u32, x: u32, y: u32, text: &str) -> u32 {
+    draw_text_color(buf, w, h, x, y, text, TEXT_COLOR)
 }
 
-pub fn draw_text_color(buf: &mut [u32], w: u32, h: u32, mut x: u32, y: u32, text: &str, color: u32) {
+pub fn draw_text_color(
+    buf: &mut [u32],
+    w: u32,
+    h: u32,
+    x: u32,
+    y: u32,
+    text: &str,
+    color: u32,
+) -> u32 {
     let advance = GLYPH_W * SCALE + SCALE;
-    for ch in text.chars() {
-        if let Some(g) = glyph(ch) {
-            blit_glyph(buf, w, h, x, y, &g, color);
-        }
-        x = x.saturating_add(advance);
-        if x >= w {
+    let glyph_px = GLYPH_W * SCALE;
+    let line_h = 7 * SCALE;
+    if w == 0 || h == 0 || text.is_empty() {
+        return y;
+    }
+    let mut cx = x;
+    let mut cy = y;
+    let mut used = false;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if cy.saturating_add(line_h) > h {
             break;
         }
+        if chars[i] == ' ' {
+            if cx == x {
+                i += 1;
+                continue;
+            }
+            if cx.saturating_add(glyph_px) > w {
+                cx = x;
+                cy = cy.saturating_add(LINE_STEP);
+                i += 1;
+                continue;
+            }
+            if let Some(g) = glyph(' ') {
+                blit_glyph(buf, w, h, cx, cy, &g, color);
+            }
+            cx = cx.saturating_add(advance);
+            used = true;
+            i += 1;
+            continue;
+        }
+        let word_start = i;
+        while i < chars.len() && chars[i] != ' ' {
+            i += 1;
+        }
+        if cx != x && !word_fits(cx, i - word_start, w, glyph_px, advance) {
+            cx = x;
+            cy = cy.saturating_add(LINE_STEP);
+        }
+        let mut k = word_start;
+        while k < i {
+            if cy.saturating_add(line_h) > h {
+                break;
+            }
+            if cx.saturating_add(glyph_px) > w {
+                if cx == x {
+                    break;
+                }
+                cx = x;
+                cy = cy.saturating_add(LINE_STEP);
+                continue;
+            }
+            if let Some(g) = glyph(chars[k]) {
+                blit_glyph(buf, w, h, cx, cy, &g, color);
+            }
+            cx = cx.saturating_add(advance);
+            used = true;
+            k += 1;
+        }
     }
+    if !used {
+        return y;
+    }
+    cy.saturating_add(LINE_STEP)
+}
+
+fn word_fits(cx: u32, n: usize, w: u32, glyph_px: u32, advance: u32) -> bool {
+    if n == 0 {
+        return true;
+    }
+    let last = cx.saturating_add(advance.saturating_mul((n - 1) as u32));
+    last.saturating_add(glyph_px) <= w
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn ink_pixels(ch: char) -> usize {
+        let Some(rows) = glyph(ch) else {
+            return 0;
+        };
+        let mut n = 0usize;
+        for row in rows {
+            for col in 0..GLYPH_W {
+                if row & (1 << (GLYPH_W - 1 - col)) != 0 {
+                    n += (SCALE * SCALE) as usize;
+                }
+            }
+        }
+        n
+    }
+
     #[test]
     fn digits_and_cyrillic_render_ink() {
         let mut buf = vec![0u32; 240 * 32];
         draw_text(&mut buf, 240, 32, 4, 4, "Работа 100с.");
         assert!(buf.iter().any(|&p| p == TEXT_COLOR));
+    }
+
+    #[test]
+    fn long_line_wraps_without_clipping_glyphs() {
+        let text = "Работа 1200с. Перерыв 3/20с";
+        let w = 240u32;
+        let h = 80u32;
+        let mut buf = vec![0u32; (w * h) as usize];
+        let next = draw_text(&mut buf, w, h, 6, 6, text);
+        assert!(next > 6 + LINE_STEP);
+        let ink = buf.iter().filter(|&&p| p == TEXT_COLOR).count();
+        let expect: usize = text.chars().map(ink_pixels).sum();
+        assert_eq!(ink, expect);
+        assert!(expect > 0);
     }
 }
